@@ -1,0 +1,225 @@
+{% extends "admin/base.html" %}
+{% block title %}Orders{% endblock %}
+{% block page_title %}Orders{% endblock %}
+{% block content %}
+
+<!-- Filter Bar -->
+<div class="admin-card" style="margin-bottom:1rem">
+  <div style="display:flex;gap:.75rem;align-items:center;flex-wrap:wrap">
+    <input type="text" id="orderSearch" placeholder="Search by order ID, name, phone..." class="search-input"
+           style="flex:1;min-width:200px;border:2px solid var(--border);border-radius:8px;padding:.5rem .9rem;font-size:.88rem">
+    <select id="statusFilter" class="sort-select" onchange="filterOrders()">
+      <option value="">All Statuses</option>
+      {% for s in ['pending','confirmed','shipped','delivered','cancelled'] %}
+      <option value="{{ s }}">{{ s|title }}</option>
+      {% endfor %}
+    </select>
+    <select id="paymentFilter" class="sort-select" onchange="filterOrders()">
+      <option value="">All Payment</option>
+      <option value="cod">COD</option>
+      <option value="online">Online</option>
+    </select>
+    <button class="btn btn-outline btn-sm" onclick="exportCSV()"><i class="fas fa-download"></i> Export CSV</button>
+  </div>
+</div>
+
+<!-- Bulk Actions -->
+<div class="admin-card" style="margin-bottom:1rem" id="bulkBar" style="display:none">
+  <div style="display:flex;gap:.75rem;align-items:center;flex-wrap:wrap">
+    <span id="selectedCount" style="font-weight:600;color:var(--primary)">0 selected</span>
+    <select id="bulkStatus" class="sort-select">
+      {% for s in ['confirmed','shipped','delivered','cancelled'] %}
+      <option value="{{ s }}">Mark as {{ s|title }}</option>
+      {% endfor %}
+    </select>
+    <button class="btn btn-primary btn-sm" onclick="bulkUpdate()"><i class="fas fa-check"></i> Apply</button>
+    <button class="btn btn-outline btn-sm" onclick="clearSelection()">Clear</button>
+  </div>
+</div>
+
+<div class="admin-card">
+  <table class="admin-table" id="ordersTable">
+    <thead>
+      <tr>
+        <th><input type="checkbox" id="selectAll" onchange="toggleAll(this)"></th>
+        <th>Order ID</th><th>Customer</th><th>Address</th>
+        <th>Items</th><th>Total</th><th>Payment</th><th>Status</th><th>Date</th><th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for o in orders %}
+    <tr class="order-row" data-status="{{ o.status }}" data-payment="{{ o.payment_method }}"
+        data-search="{{ o.order_id|lower }} {{ o.name|lower }} {{ o.phone|lower }}">
+      <td><input type="checkbox" class="order-check" value="{{ o.id }}" onchange="updateBulkBar()"></td>
+      <td><strong>#{{ o.order_id }}</strong></td>
+      <td>
+        <strong>{{ o.name }}</strong><br>
+        <small>{{ o.phone }}</small><br>
+        <small>{{ o.email or '' }}</small>
+      </td>
+      <td style="font-size:.78rem;max-width:160px">
+        {{ o.address }}, {{ o.city }}<br>{{ o.state }} - {{ o.pincode }}
+      </td>
+      <td>{{ o.get('order_lines', o.get('items',[]))|length }} items</td>
+      <td>
+        <strong>₹{{ o.total|int }}</strong>
+        {% if o.discount and o.discount > 0 %}
+        <br><small class="text-success">-₹{{ o.discount|int }} off</small>
+        {% endif %}
+      </td>
+      <td><span class="badge-role">{{ 'COD' if o.payment_method == 'cod' else 'Online' }}</span></td>
+      <td>
+        <form method="POST" action="/x-admin-9f3k2/orders/{{ o.id }}/status" style="display:flex;gap:4px">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <select name="status" class="status-select">
+            {% for s in ['pending','confirmed','shipped','delivered','cancelled'] %}
+            <option value="{{ s }}" {% if o.status == s %}selected{% endif %}>{{ s|title }}</option>
+            {% endfor %}
+          </select>
+          <button class="btn btn-sm btn-primary" title="Update"><i class="fas fa-check"></i></button>
+        </form>
+      </td>
+      <td>{{ o.created_at[:10] if o.created_at else '' }}</td>
+      <td>
+        <button class="btn btn-sm btn-outline" onclick="viewOrder({{ o|tojson }})" title="View"><i class="fas fa-eye"></i></button>
+        <button class="btn btn-sm btn-outline" onclick="printInvoice({{ o|tojson }})" title="Invoice"><i class="fas fa-print"></i></button>
+        {% if settings.get('whatsapp_number') %}
+        <a href="https://wa.me/{{ o.phone }}?text=Hi {{ o.name }}, your Nova Cart order %23{{ o.order_id }} status update:" target="_blank" class="btn btn-sm btn-whatsapp" title="WhatsApp"><i class="fab fa-whatsapp"></i></a>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p style="padding:.75rem;font-size:.85rem;color:var(--text-muted)">
+    Total: <strong>{{ orders|length }}</strong> orders &nbsp;|&nbsp;
+    Revenue: <strong>₹{{ orders|sum(attribute='total')|int }}</strong>
+  </p>
+</div>
+
+<!-- Order Detail Modal -->
+<div id="orderModal" class="modal" style="display:none">
+  <div class="modal-box" style="max-width:620px">
+    <button class="modal-close" onclick="document.getElementById('orderModal').style.display='none'">&times;</button>
+    <div id="orderModalContent"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+// Search + filter
+document.getElementById('orderSearch').addEventListener('input', filterOrders);
+function filterOrders() {
+  const q = document.getElementById('orderSearch').value.toLowerCase();
+  const st = document.getElementById('statusFilter').value;
+  const pm = document.getElementById('paymentFilter').value;
+  document.querySelectorAll('.order-row').forEach(row => {
+    const matchQ = !q || row.dataset.search.includes(q);
+    const matchSt = !st || row.dataset.status === st;
+    const matchPm = !pm || row.dataset.payment === pm;
+    row.style.display = (matchQ && matchSt && matchPm) ? '' : 'none';
+  });
+}
+
+// Bulk selection
+function toggleAll(cb) {
+  document.querySelectorAll('.order-check').forEach(c => { c.checked = cb.checked; });
+  updateBulkBar();
+}
+function updateBulkBar() {
+  const sel = document.querySelectorAll('.order-check:checked').length;
+  document.getElementById('selectedCount').textContent = sel + ' selected';
+  document.getElementById('bulkBar').style.display = sel > 0 ? 'block' : 'none';
+}
+function clearSelection() {
+  document.querySelectorAll('.order-check').forEach(c => c.checked = false);
+  document.getElementById('selectAll').checked = false;
+  updateBulkBar();
+}
+
+function bulkUpdate() {
+  const status = document.getElementById('bulkStatus').value;
+  const ids = Array.from(document.querySelectorAll('.order-check:checked')).map(c => c.value);
+  if(!ids.length) return;
+  if(!confirm(`Mark ${ids.length} orders as "${status}"?`)) return;
+  Promise.all(ids.map(id =>
+    fetch(`/x-admin-9f3k2/orders/${id}/status`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded', 'X-CSRFToken': getCsrf()},
+      body: `status=${status}&csrf_token=${getCsrf()}`
+    })
+  )).then(() => location.reload());
+}
+
+function viewOrder(o) {
+  const lines = o.order_lines || o.items || [];
+  let html = `<h3 style="margin-bottom:1rem">Order #${o.order_id}</h3>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-bottom:1rem">
+      <div style="background:var(--bg);padding:.75rem;border-radius:8px"><label style="font-size:.72rem;color:var(--text-muted);font-weight:600;text-transform:uppercase;display:block;margin-bottom:.25rem">Customer</label><strong>${o.name}</strong><br>${o.phone}<br>${o.email||''}</div>
+      <div style="background:var(--bg);padding:.75rem;border-radius:8px"><label style="font-size:.72rem;color:var(--text-muted);font-weight:600;text-transform:uppercase;display:block;margin-bottom:.25rem">Delivery Address</label>${o.address}, ${o.city}<br>${o.state} - ${o.pincode}</div>
+      <div style="background:var(--bg);padding:.75rem;border-radius:8px"><label style="font-size:.72rem;color:var(--text-muted);font-weight:600;text-transform:uppercase;display:block;margin-bottom:.25rem">Payment</label>${o.payment_method==='cod'?'Cash on Delivery':'Online Payment'}</div>
+      <div style="background:var(--bg);padding:.75rem;border-radius:8px"><label style="font-size:.72rem;color:var(--text-muted);font-weight:600;text-transform:uppercase;display:block;margin-bottom:.25rem">Status</label><span class="status-badge status-${o.status}">${o.status}</span></div>
+    </div>
+    <table class="admin-table"><thead><tr><th>Product</th><th>Qty</th><th>Price</th><th>Subtotal</th></tr></thead><tbody>`;
+  lines.forEach(i => { html += `<tr><td>${i.name}</td><td>${i.quantity}</td><td>₹${i.price||0}</td><td>₹${i.subtotal||0}</td></tr>`; });
+  html += `</tbody></table>`;
+  if(o.discount > 0) html += `<p style="text-align:right;margin-top:.5rem">Discount: <strong class="text-success">-₹${o.discount}</strong></p>`;
+  html += `<p style="text-align:right;font-size:1.1rem;font-weight:700">Total: ₹${o.total}</p>
+    <div style="display:flex;gap:.5rem;margin-top:1rem">
+      <button class="btn btn-outline btn-sm" onclick="printInvoice(${JSON.stringify(o).replace(/'/g,'&#39;')})"><i class="fas fa-print"></i> Print Invoice</button>
+    </div>`;
+  document.getElementById('orderModalContent').innerHTML = html;
+  document.getElementById('orderModal').style.display = 'flex';
+}
+
+function printInvoice(o) {
+  const lines = o.order_lines || o.items || [];
+  const site = '{{ settings.get("site_name","Nova Cart") }}';
+  let rows = lines.map(i => `<tr><td>${i.name}</td><td style="text-align:center">${i.quantity}</td><td style="text-align:right">₹${i.price||0}</td><td style="text-align:right">₹${i.subtotal||0}</td></tr>`).join('');
+  const win = window.open('','_blank');
+  win.document.write(`<!DOCTYPE html><html><head><title>Invoice #${o.order_id}</title>
+  <style>body{font-family:Arial,sans-serif;max-width:600px;margin:2rem auto;padding:0 1rem}
+  h1{color:#6C63FF}table{width:100%;border-collapse:collapse;margin:1rem 0}
+  th,td{border:1px solid #ddd;padding:.5rem;text-align:left}th{background:#F0F2F8}
+  .total{font-size:1.1rem;font-weight:700;text-align:right;margin-top:.5rem}
+  .footer{text-align:center;color:#718096;font-size:.85rem;margin-top:2rem;border-top:1px solid #ddd;padding-top:1rem}
+  </style></head><body>
+  <h1>${site}</h1>
+  <h2>Invoice</h2>
+  <p><strong>Order ID:</strong> #${o.order_id}</p>
+  <p><strong>Date:</strong> ${(o.created_at||'').slice(0,10)}</p>
+  <p><strong>Customer:</strong> ${o.name} | ${o.phone}</p>
+  <p><strong>Address:</strong> ${o.address}, ${o.city}, ${o.state} - ${o.pincode}</p>
+  <p><strong>Payment:</strong> ${o.payment_method==='cod'?'Cash on Delivery':'Online Payment'}</p>
+  <hr>
+  <table><thead><tr><th>Item</th><th>Qty</th><th>Price</th><th>Subtotal</th></tr></thead>
+  <tbody>${rows}</tbody></table>
+  ${o.discount>0?`<p style="text-align:right">Discount: -₹${o.discount}</p>`:''}
+  <p class="total">Total: ₹${o.total}</p>
+  <div class="footer">Thank you for shopping with ${site}!</div>
+  </body></html>`);
+  win.document.close();
+  setTimeout(()=>win.print(), 400);
+}
+
+function exportCSV() {
+  const rows = [['Order ID','Customer','Phone','Email','Address','City','State','Pincode','Total','Discount','Payment','Status','Date']];
+  document.querySelectorAll('.order-row').forEach(row => {
+    if(row.style.display !== 'none') {
+      const cells = row.querySelectorAll('td');
+      // We'll use data attributes
+      const id = cells[1]?.textContent.trim();
+      const name = cells[2]?.querySelector('strong')?.textContent.trim();
+      rows.push([id, name, '','','','','','','','','','','']);
+    }
+  });
+  const csv = rows.map(r => r.map(c => `"${(c||'').replace(/"/g,'""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], {type:'text/csv'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'orders.csv';
+  a.click();
+}
+</script>
+{% endblock %}
